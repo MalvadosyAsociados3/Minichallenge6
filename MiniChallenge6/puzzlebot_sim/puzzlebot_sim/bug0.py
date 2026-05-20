@@ -76,8 +76,8 @@ class Bug0(Node):
         self.declare_parameter('max_linear', 0.18)
         self.declare_parameter('max_angular', 1.0)
         self.declare_parameter('align_threshold_deg', 25.0)
-        self.declare_parameter('wall_k', 2.5)
-        self.declare_parameter('wall_linear', 0.10)
+        self.declare_parameter('wall_k', 2.0)
+        self.declare_parameter('wall_linear', 0.12)
         self.declare_parameter('wall_progress_threshold', 0.10)
 
         rate = float(self.get_parameter('control_rate').value)
@@ -220,6 +220,10 @@ class Bug0(Node):
         half = self.front_cone / 2.0
         return self._sector_min(-half, half)
 
+    def front_left_min(self) -> float:
+        """Sector front-left entre cono frontal y sector de pared (15°-60°)."""
+        return self._sector_min(self.front_cone / 2.0, self.wall_sec_min)
+
     def left_min(self) -> float:
         return self._sector_min(self.wall_sec_min, self.wall_sec_max)
 
@@ -327,23 +331,46 @@ class Bug0(Node):
         self.cmd_pub.publish(msg)
 
     def _wall_follow_step(self):
-        """Wall following con la pared a la IZQUIERDA del robot.
-
-        - Si hay algo en frente cercano: gira a la derecha agresivo.
-        - Si no: P sobre (left_min - wall_target).
-          left_min > target  ->  error>0  ->  w>0  (gira a la izquierda, se acerca a la pared)
-          left_min < target  ->  error<0  ->  w<0  (gira a la derecha, se aleja de la pared)
-        """
+        """Wall following con pared a la IZQUIERDA. P sobre left_min - wall_target."""
         front = self.front_min()
-        if front < self.obs_dist * 0.6:
-            # Pared al frente: gira a la derecha en sitio
+        front_left = self.front_left_min()
+
+        # Chequeo combinado: frente directo O frente-izquierdo (esquinas)
+        if front < self.obs_dist * 0.8:
+            # Pared al frente: frenar progresivamente, girar derecha
+            ratio = max(0.0, (front - 0.15) / (self.obs_dist * 0.8 - 0.15))
             msg = Twist()
-            msg.linear.x = 0.0
-            msg.angular.z = -self.wmax * 0.7
+            msg.linear.x = float(self.wall_v * 0.3 * ratio)
+            msg.angular.z = -self.wmax * (0.55 + 0.15 * (1.0 - ratio))
+            self.cmd_pub.publish(msg)
+            return
+
+        if front_left < self.obs_dist * 0.7:
+            # Esquina detectada en front-left: avanzar lento girando a la derecha
+            # para no chocar con el borde de la pared al curvar
+            msg = Twist()
+            msg.linear.x = float(self.wall_v * 0.5)
+            msg.angular.z = -0.3
             self.cmd_pub.publish(msg)
             return
 
         left = self.left_min()
+
+        # Pared perdida — curva progresiva: cuanto más lejos la pared, más giro
+        wall_lost_thresh = self.wall_target * 3.0
+        if not math.isfinite(left) or left > wall_lost_thresh:
+            # Curva suave proporcional a qué tan perdida está la pared
+            if not math.isfinite(left):
+                turn = 0.35
+            else:
+                turn = 0.15 + 0.20 * min(1.0, (left - self.wall_target) / wall_lost_thresh)
+            msg = Twist()
+            msg.linear.x = float(self.wall_v)
+            msg.angular.z = float(turn)
+            self.cmd_pub.publish(msg)
+            return
+
+        # P controller original sobre la pared
         error = left - self.wall_target
         w = self.wall_k * error
         w = max(-self.wmax, min(self.wmax, w))

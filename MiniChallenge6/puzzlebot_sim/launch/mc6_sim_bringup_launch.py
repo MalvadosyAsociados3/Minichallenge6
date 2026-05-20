@@ -1,23 +1,28 @@
 """
-MC6 Gazebo bringup — parametrised wrapper around the prof's launch chain.
+MC6 Gazebo bringup — replaces gazebo_world_launch.py inline so we can remove
+the /tf bridge from time_bridge (avoids TF conflict with our localisation node).
 
-Copied from puzzlebot_gazebo/bringup_simulation_simple_launch.py and turned
-the hard-coded Python variables into DeclareLaunchArgument so they can be
-overridden from the CLI or from an IncludeLaunchDescription.
+gazebo_puzzlebot_launch.py is still included as-is (it has no /tf bridge).
 
 Launches:
-  1. gazebo_world_launch.py   (Gazebo server + clock/tf bridge)
-  2. gazebo_puzzlebot_launch.py  (xacro, spawn, per-robot bridge, image bridge)
+  1. Gazebo server (gz_sim.launch.py from ros_gz_sim)
+  2. time_bridge   (clock ONLY — NO /tf from Gazebo)
+  3. gazebo_puzzlebot_launch.py  (xacro, spawn, per-robot bridge, image bridge)
 """
 import os
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
-from launch.substitutions import LaunchConfiguration
+from launch.actions import (
+    DeclareLaunchArgument, SetEnvironmentVariable, IncludeLaunchDescription,
+)
+from launch.substitutions import PathJoinSubstitution, LaunchConfiguration
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.conditions import IfCondition, UnlessCondition
+from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
 
 def generate_launch_description():
+    pkg_ros_gz_sim = get_package_share_directory('ros_gz_sim')
     pkg_gazebo = get_package_share_directory('puzzlebot_gazebo')
 
     # ── CLI-overridable arguments ─────────────────────────────────────
@@ -47,19 +52,56 @@ def generate_launch_description():
     verbosity = LaunchConfiguration('verbosity')
     use_sim_time = LaunchConfiguration('use_sim_time')
 
-    # ── 1. Gazebo world (server + clock/tf bridge) ────────────────────
-    gazebo_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(pkg_gazebo, 'launch', 'gazebo_world_launch.py')
-        ),
-        launch_arguments={
-            'world': world,
-            'pause': pause,
-            'verbosity': verbosity,
-        }.items(),
+    # ── Environment variables (from gazebo_world_launch.py) ───────────
+    world_path = PathJoinSubstitution([pkg_gazebo, 'worlds', world])
+    gazebo_models_path = os.path.join(pkg_gazebo, 'models')
+    gazebo_plugins_path = os.path.join(pkg_gazebo, 'plugins')
+    gazebo_media_path = os.path.join(gazebo_models_path, 'models', 'media', 'materials')
+
+    set_gazebo_resources = SetEnvironmentVariable(
+        name='GZ_SIM_RESOURCE_PATH',
+        value=f"{gazebo_models_path}:{gazebo_media_path}",
+    )
+    set_gazebo_plugins = SetEnvironmentVariable(
+        name='GZ_SIM_SYSTEM_PLUGIN_PATH',
+        value=f"{gazebo_plugins_path}",
     )
 
-    # ── 2. Spawn robot + per-robot bridge ─────────────────────────────
+    # ── 1. Gazebo server ──────────────────────────────────────────────
+    gz_launch_path = PathJoinSubstitution(
+        [pkg_ros_gz_sim, 'launch', 'gz_sim.launch.py']
+    )
+
+    start_gazebo_run = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(gz_launch_path),
+        launch_arguments={
+            'gz_args': ['-r ', '-v ', verbosity, ' ', world_path],
+            'on_exit_shutdown': 'true',
+        }.items(),
+        condition=UnlessCondition(pause),
+    )
+    start_gazebo_paused = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(gz_launch_path),
+        launch_arguments={
+            'gz_args': ['-v ', verbosity, ' ', world_path],
+            'on_exit_shutdown': 'true',
+            'pause': 'true',
+        }.items(),
+        condition=IfCondition(pause),
+    )
+
+    # ── 2. time_bridge: clock ONLY (NO /tf — localisation owns that) ─
+    time_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        name='time_bridge',
+        arguments=[
+            '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
+        ],
+        output='screen',
+    )
+
+    # ── 3. Spawn robot + per-robot bridge ─────────────────────────────
     robot_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(pkg_gazebo, 'launch', 'gazebo_puzzlebot_launch.py')
@@ -83,6 +125,10 @@ def generate_launch_description():
         pause_arg,
         verbosity_arg,
         use_sim_time_arg,
-        gazebo_launch,
+        set_gazebo_resources,
+        set_gazebo_plugins,
+        start_gazebo_run,
+        start_gazebo_paused,
+        time_bridge,
         robot_launch,
     ])
