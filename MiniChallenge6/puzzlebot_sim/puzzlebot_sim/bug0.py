@@ -191,17 +191,27 @@ class Bug0(Node):
     # ---------------------------------------------------- LiDAR utilities
 
     def _sector_min(self, angle_lo: float, angle_hi: float) -> float:
-        """Devuelve el rango minimo en el sector angular [angle_lo, angle_hi] rad."""
+        """Devuelve el rango minimo en el sector angular [angle_lo, angle_hi] rad.
+
+        Maneja wrap-around: si angle_lo < angle_min del scan, los indices
+        negativos se envuelven al final del arreglo (e.g. -15 deg -> rayo 345).
+        """
         if self.scan_ranges is None or self.scan_angle_inc == 0.0:
             return float('inf')
         n = len(self.scan_ranges)
         idx_lo = int(round((angle_lo - self.scan_angle_min) / self.scan_angle_inc))
         idx_hi = int(round((angle_hi - self.scan_angle_min) / self.scan_angle_inc))
-        idx_lo = max(0, min(n - 1, idx_lo))
-        idx_hi = max(0, min(n - 1, idx_hi))
-        if idx_lo > idx_hi:
-            idx_lo, idx_hi = idx_hi, idx_lo
-        sector = self.scan_ranges[idx_lo:idx_hi + 1]
+        # Wrap-around usando modulo en vez de clampear
+        idx_lo = idx_lo % n
+        idx_hi = idx_hi % n
+        if idx_lo <= idx_hi:
+            sector = self.scan_ranges[idx_lo:idx_hi + 1]
+        else:
+            # El sector cruza el rayo 0 (e.g. rayos 345..359, 0..15)
+            sector = np.concatenate([
+                self.scan_ranges[idx_lo:],
+                self.scan_ranges[:idx_hi + 1],
+            ])
         if sector.size == 0:
             return float('inf')
         return float(np.min(sector))
@@ -255,8 +265,11 @@ class Bug0(Node):
 
         # --- Maquina de estados ---
         if self.state == self.STATE_GO_TO_GOAL:
+            ang = self.goal_direction_angle()
             front = self.front_min()
-            if front < self.obs_dist:
+            # Solo chequear obstaculos si ya estamos razonablemente alineados
+            # al goal; si no, primero girar sin saltar a FOLLOW_WALL.
+            if abs(ang) < self.align_thr and front < self.obs_dist:
                 self.wall_follow_start_dist_to_goal = dist
                 self._set_state(self.STATE_FOLLOW_WALL)
                 self.get_logger().info(

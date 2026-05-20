@@ -19,17 +19,17 @@ localisation:
     base_frame: base_footprint
     world_frame: map
     initial_x: 0.0
-    initial_y: 0.0
+    initial_y: 2.0
     initial_theta: 0.0
     kr: 0.02
     kl: 0.02
 
 point_generator:
   ros__parameters:
-    # Trayectoria CUADRADO 1m
-    waypoints_x: [1.0, 1.0, 0.0, 0.0]
-    waypoints_y: [0.0, 1.0, 1.0, 0.0]
-    loop_trajectory: true
+    # MC6: goal marker del obstacle_avoidance_4.world
+    waypoints_x: [0.0]
+    waypoints_y: [-2.45]
+    loop_trajectory: false
     startup_delay: 1.5
     frame_id: odom
 
@@ -55,7 +55,7 @@ bug0:
     wall_sector_min_deg: 60.0     # sector LiDAR izquierdo (pared izquierda)
     wall_sector_max_deg: 120.0
     clear_path_cone_deg: 50.0     # cono para decidir "camino al goal libre"
-    clear_path_distance: 0.8
+    clear_path_distance: 1.5
     k_linear: 0.5                 # P go-to-goal
     k_angular: 1.5
     max_linear: 0.18
