@@ -74,15 +74,16 @@ class Bug2(Node):
         self.declare_parameter('wall_sector_min_deg', 60.0)
         self.declare_parameter('wall_sector_max_deg', 120.0)
         self.declare_parameter('m_line_tolerance', 0.10)
-        self.declare_parameter('hit_min_distance', 0.20)
-        self.declare_parameter('progress_threshold', 0.10)
+        self.declare_parameter('hit_min_distance', 0.50)
+        self.declare_parameter('progress_threshold', 0.30)
         self.declare_parameter('k_linear', 0.5)
         self.declare_parameter('k_angular', 1.5)
         self.declare_parameter('max_linear', 0.18)
         self.declare_parameter('max_angular', 1.0)
         self.declare_parameter('align_threshold_deg', 25.0)
-        self.declare_parameter('wall_k', 2.5)
-        self.declare_parameter('wall_linear', 0.10)
+        self.declare_parameter('wall_k', 2.0)
+        self.declare_parameter('wall_linear', 0.12)
+        self.declare_parameter('wall_follow_min_ticks', 40)
 
         rate = float(self.get_parameter('control_rate').value)
         self.goal_tol = float(self.get_parameter('goal_tolerance').value)
@@ -101,6 +102,7 @@ class Bug2(Node):
         self.align_thr = math.radians(float(self.get_parameter('align_threshold_deg').value))
         self.wall_k = float(self.get_parameter('wall_k').value)
         self.wall_v = float(self.get_parameter('wall_linear').value)
+        self.wall_min_ticks = int(self.get_parameter('wall_follow_min_ticks').value)
 
         # --- Estado del robot ---
         self.x = 0.0
@@ -131,6 +133,7 @@ class Bug2(Node):
         # State machine
         self.state = self.STATE_GO_TO_GOAL
         self.goal_reached_published = False
+        self.wall_follow_ticks = 0
 
         # --- QoS ---
         reliable_qos = QoSProfile(
@@ -212,16 +215,19 @@ class Bug2(Node):
     # ---------------------------------------------------- LiDAR utilities
 
     def _sector_min(self, angle_lo: float, angle_hi: float) -> float:
+        """Rango minimo en sector angular, con wrap-around."""
         if self.scan_ranges is None or self.scan_angle_inc == 0.0:
             return float('inf')
         n = len(self.scan_ranges)
-        idx_lo = int(round((angle_lo - self.scan_angle_min) / self.scan_angle_inc))
-        idx_hi = int(round((angle_hi - self.scan_angle_min) / self.scan_angle_inc))
-        idx_lo = max(0, min(n - 1, idx_lo))
-        idx_hi = max(0, min(n - 1, idx_hi))
-        if idx_lo > idx_hi:
-            idx_lo, idx_hi = idx_hi, idx_lo
-        sector = self.scan_ranges[idx_lo:idx_hi + 1]
+        idx_lo = int(round((angle_lo - self.scan_angle_min) / self.scan_angle_inc)) % n
+        idx_hi = int(round((angle_hi - self.scan_angle_min) / self.scan_angle_inc)) % n
+        if idx_lo <= idx_hi:
+            sector = self.scan_ranges[idx_lo:idx_hi + 1]
+        else:
+            sector = np.concatenate([
+                self.scan_ranges[idx_lo:],
+                self.scan_ranges[:idx_hi + 1],
+            ])
         if sector.size == 0:
             return float('inf')
         return float(np.min(sector))
@@ -229,6 +235,10 @@ class Bug2(Node):
     def front_min(self) -> float:
         half = self.front_cone / 2.0
         return self._sector_min(-half, half)
+
+    def front_left_min(self) -> float:
+        """Sector front-left entre cono frontal y sector de pared (15-60 deg)."""
+        return self._sector_min(self.front_cone / 2.0, self.wall_sec_min)
 
     def left_min(self) -> float:
         return self._sector_min(self.wall_sec_min, self.wall_sec_max)
@@ -278,13 +288,15 @@ class Bug2(Node):
 
         # --- Maquina de estados ---
         if self.state == self.STATE_GO_TO_GOAL:
+            ang = self.goal_direction_angle()
             front = self.front_min()
-            if front < self.obs_dist:
+            if abs(ang) < self.align_thr and front < self.obs_dist:
                 # Registra hit point
                 self.hit_x = self.x
                 self.hit_y = self.y
                 self.hit_dist_to_goal = dist_goal
                 self.state = self.STATE_FOLLOW_WALL
+                self.wall_follow_ticks = 0
                 self.get_logger().info(
                     f'Bug 2: HIT en ({self.x:.2f},{self.y:.2f}), '
                     f'd_goal={dist_goal:.2f}m, front={front:.2f}m -> FOLLOW_WALL'
@@ -294,16 +306,19 @@ class Bug2(Node):
                 self._go_to_goal_step()
 
         elif self.state == self.STATE_FOLLOW_WALL:
+            self.wall_follow_ticks += 1
             # Condiciones para dejar la pared (LEAVE):
             # 1. Estamos sobre la linea M (dentro de m_line_tol)
             # 2. Nos hemos alejado del hit point al menos hit_min_dist (anti-bucle)
             # 3. Estamos mas cerca del goal que el hit point por margen progress_thr
+            # 4. Cooldown minimo para evitar oscilaciones
             on_m_line = self.distance_to_m_line() < self.m_line_tol
             away_from_hit = self.distance_to_hit() > self.hit_min_dist
             closer_to_goal = (self.hit_dist_to_goal is not None and
                               dist_goal < self.hit_dist_to_goal - self.progress_thr)
+            cooled = self.wall_follow_ticks >= self.wall_min_ticks
 
-            if on_m_line and away_from_hit and closer_to_goal:
+            if on_m_line and away_from_hit and closer_to_goal and cooled:
                 self.state = self.STATE_GO_TO_GOAL
                 self.get_logger().info(
                     f'Bug 2: LEAVE en ({self.x:.2f},{self.y:.2f}), '
@@ -338,21 +353,43 @@ class Bug2(Node):
         self.cmd_pub.publish(msg)
 
     def _wall_follow_step(self):
-        """Wall following con pared a la IZQUIERDA del robot.
-
-        Misma logica que en Bug 0 (vease bug0.py): si hay algo en frente
-        cercano gira a la derecha en sitio; si no, P sobre el error de
-        distancia a la pared izquierda.
-        """
+        """Wall following con pared a la IZQUIERDA. Misma logica que bug0."""
         front = self.front_min()
-        if front < self.obs_dist * 0.6:
+        front_left = self.front_left_min()
+
+        if front < self.obs_dist * 0.8:
+            # Pared al frente: frenar progresivamente, girar derecha
+            ratio = max(0.0, (front - 0.15) / (self.obs_dist * 0.8 - 0.15))
             msg = Twist()
-            msg.linear.x = 0.0
-            msg.angular.z = -self.wmax * 0.7
+            msg.linear.x = float(self.wall_v * 0.3 * ratio)
+            msg.angular.z = -self.wmax * (0.55 + 0.15 * (1.0 - ratio))
+            self.cmd_pub.publish(msg)
+            return
+
+        if front_left < self.obs_dist * 0.7:
+            # Esquina en front-left: avanzar lento girando derecha
+            msg = Twist()
+            msg.linear.x = float(self.wall_v * 0.5)
+            msg.angular.z = -0.3
             self.cmd_pub.publish(msg)
             return
 
         left = self.left_min()
+
+        # Pared perdida — curva progresiva a la izquierda
+        wall_lost_thresh = self.wall_target * 3.0
+        if not math.isfinite(left) or left > wall_lost_thresh:
+            if not math.isfinite(left):
+                turn = 0.35
+            else:
+                turn = 0.15 + 0.20 * min(1.0, (left - self.wall_target) / wall_lost_thresh)
+            msg = Twist()
+            msg.linear.x = float(self.wall_v)
+            msg.angular.z = float(turn)
+            self.cmd_pub.publish(msg)
+            return
+
+        # P controller sobre la pared
         error = left - self.wall_target
         w = self.wall_k * error
         w = max(-self.wmax, min(self.wmax, w))
