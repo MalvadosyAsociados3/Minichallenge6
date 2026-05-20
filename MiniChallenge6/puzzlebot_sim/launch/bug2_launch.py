@@ -35,15 +35,22 @@ def generate_launch_description():
     )
     params = LaunchConfiguration('params_file')
 
+    use_sim_time_arg = DeclareLaunchArgument(
+        'use_sim_time', default_value='true',
+        description='Use simulation clock from Gazebo'
+    )
+    use_sim_time = LaunchConfiguration('use_sim_time')
+
     return LaunchDescription([
         params_arg,
         use_rviz_arg,
+        use_sim_time_arg,
 
         Node(
             package='puzzlebot_sim',
             executable='localisation',
             name='localisation',
-            parameters=[params],
+            parameters=[params, {'use_sim_time': use_sim_time}],
             remappings=[
                 ('wr', '/VelocityEncR'),
                 ('wl', '/VelocityEncL'),
@@ -55,7 +62,7 @@ def generate_launch_description():
             package='puzzlebot_sim',
             executable='point_generator',
             name='point_generator',
-            parameters=[params],
+            parameters=[params, {'use_sim_time': use_sim_time}],
             output='screen',
         ),
 
@@ -63,7 +70,7 @@ def generate_launch_description():
             package='puzzlebot_sim',
             executable='bug2',
             name='bug2',
-            parameters=[params],
+            parameters=[params, {'use_sim_time': use_sim_time}],
             output='screen',
         ),
 
@@ -72,6 +79,7 @@ def generate_launch_description():
             executable='rviz2',
             name='rviz2',
             arguments=['-d', rviz_file],
+            parameters=[{'use_sim_time': use_sim_time}],
             condition=IfCondition(LaunchConfiguration('use_rviz')),
         ),
     ])

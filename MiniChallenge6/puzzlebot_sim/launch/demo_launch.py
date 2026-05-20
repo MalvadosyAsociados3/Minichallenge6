@@ -44,18 +44,25 @@ def generate_launch_description():
     params = LaunchConfiguration('params_file')
     plots = LaunchConfiguration('plots')
 
+    use_sim_time_arg = DeclareLaunchArgument(
+        'use_sim_time', default_value='true',
+        description='Use simulation clock from Gazebo'
+    )
+    use_sim_time = LaunchConfiguration('use_sim_time')
+
     robot_state_pub = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
         name='robot_state_publisher',
-        parameters=[{'robot_description': robot_description}],
+        parameters=[{'robot_description': robot_description,
+                     'use_sim_time': use_sim_time}],
     )
 
     simulator = Node(
         package='puzzlebot_sim',
         executable='simulator',
         name='puzzlebot_sim',
-        parameters=[params],
+        parameters=[params, {'use_sim_time': use_sim_time}],
         output='screen',
     )
 
@@ -63,7 +70,7 @@ def generate_launch_description():
         package='puzzlebot_sim',
         executable='localisation',
         name='localisation',
-        parameters=[params],
+        parameters=[params, {'use_sim_time': use_sim_time}],
         output='screen',
     )
 
@@ -71,7 +78,7 @@ def generate_launch_description():
         package='puzzlebot_sim',
         executable='point_generator',
         name='point_generator',
-        parameters=[params],
+        parameters=[params, {'use_sim_time': use_sim_time}],
         output='screen',
     )
 
@@ -79,7 +86,7 @@ def generate_launch_description():
         package='puzzlebot_sim',
         executable='control',
         name='control',
-        parameters=[params],
+        parameters=[params, {'use_sim_time': use_sim_time}],
         output='screen',
     )
 
@@ -88,6 +95,7 @@ def generate_launch_description():
         executable='rviz2',
         name='rviz2',
         arguments=['-d', rviz_file],
+        parameters=[{'use_sim_time': use_sim_time}],
     )
 
     # Esperamos ~3 s para que /odom, /wr, /wl existan antes de abrir rqt_plot;
@@ -123,6 +131,7 @@ def generate_launch_description():
     return LaunchDescription([
         params_arg,
         plots_arg,
+        use_sim_time_arg,
         robot_state_pub,
         simulator,
         localisation,
