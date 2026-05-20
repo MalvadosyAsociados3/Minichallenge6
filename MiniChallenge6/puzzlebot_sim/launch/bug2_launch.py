@@ -46,6 +46,15 @@ def generate_launch_description():
         use_rviz_arg,
         use_sim_time_arg,
 
+        # /joint_states -> /VelocityEncL,R (Float32) para localisation.
+        Node(
+            package='puzzlebot_sim',
+            executable='joint_to_encoders',
+            name='joint_to_encoders',
+            parameters=[{'use_sim_time': use_sim_time}],
+            output='screen',
+        ),
+
         Node(
             package='puzzlebot_sim',
             executable='localisation',

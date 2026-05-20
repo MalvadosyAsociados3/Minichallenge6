@@ -35,6 +35,7 @@ setup(
             'experiment_runner = puzzlebot_sim.experiment_runner:main',
             'bug0 = puzzlebot_sim.bug0:main',
             'bug2 = puzzlebot_sim.bug2:main',
+            'joint_to_encoders = puzzlebot_sim.joint_to_encoders:main',
         ],
     },
 )

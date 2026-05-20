@@ -191,27 +191,17 @@ class Bug0(Node):
     # ---------------------------------------------------- LiDAR utilities
 
     def _sector_min(self, angle_lo: float, angle_hi: float) -> float:
-        """Devuelve el rango minimo en el sector angular [angle_lo, angle_hi] rad.
-
-        Maneja wrap-around: si angle_lo < angle_min del scan, los indices
-        negativos se envuelven al final del arreglo (e.g. -15 deg -> rayo 345).
-        """
+        """Devuelve el rango minimo en el sector angular [angle_lo, angle_hi] rad."""
         if self.scan_ranges is None or self.scan_angle_inc == 0.0:
             return float('inf')
         n = len(self.scan_ranges)
         idx_lo = int(round((angle_lo - self.scan_angle_min) / self.scan_angle_inc))
         idx_hi = int(round((angle_hi - self.scan_angle_min) / self.scan_angle_inc))
-        # Wrap-around usando modulo en vez de clampear
-        idx_lo = idx_lo % n
-        idx_hi = idx_hi % n
-        if idx_lo <= idx_hi:
-            sector = self.scan_ranges[idx_lo:idx_hi + 1]
-        else:
-            # El sector cruza el rayo 0 (e.g. rayos 345..359, 0..15)
-            sector = np.concatenate([
-                self.scan_ranges[idx_lo:],
-                self.scan_ranges[:idx_hi + 1],
-            ])
+        idx_lo = max(0, min(n - 1, idx_lo))
+        idx_hi = max(0, min(n - 1, idx_hi))
+        if idx_lo > idx_hi:
+            idx_lo, idx_hi = idx_hi, idx_lo
+        sector = self.scan_ranges[idx_lo:idx_hi + 1]
         if sector.size == 0:
             return float('inf')
         return float(np.min(sector))
@@ -265,11 +255,8 @@ class Bug0(Node):
 
         # --- Maquina de estados ---
         if self.state == self.STATE_GO_TO_GOAL:
-            ang = self.goal_direction_angle()
             front = self.front_min()
-            # Solo chequear obstaculos si ya estamos razonablemente alineados
-            # al goal; si no, primero girar sin saltar a FOLLOW_WALL.
-            if abs(ang) < self.align_thr and front < self.obs_dist:
+            if front < self.obs_dist:
                 self.wall_follow_start_dist_to_goal = dist
                 self._set_state(self.STATE_FOLLOW_WALL)
                 self.get_logger().info(
@@ -281,16 +268,23 @@ class Bug0(Node):
                 self._go_to_goal_step()
 
         elif self.state == self.STATE_FOLLOW_WALL:
-            # Antes de volver a GO_TO_GOAL exigimos que nos hayamos acercado al
-            # goal una cantidad minima desde el hit point (anti-oscilacion).
+            # Volver a GO_TO_GOAL si:
+            #   (a) progreso desde el hit point + cono al goal libre, O
+            #   (b) perdimos la pared (left muy lejos) + cono al goal libre
+            #       — evita quedar girando en circulos en espacio abierto
+            left = self.left_min()
+            front_clear = self.front_min() > self.obs_dist
+            wall_lost = left > self.wall_target * 3.0 and front_clear
             progressed = (
                 self.wall_follow_start_dist_to_goal is not None
                 and dist < self.wall_follow_start_dist_to_goal - self.wall_progress
             )
-            if progressed and self.path_to_goal_clear():
+
+            if (progressed or wall_lost) and self.path_to_goal_clear():
+                reason = 'progreso+camino libre' if progressed else 'pared perdida'
                 self._set_state(self.STATE_GO_TO_GOAL)
                 self.get_logger().info(
-                    f'Bug 0: camino al goal libre, dist={dist:.2f}m -> GO_TO_GOAL')
+                    f'Bug 0: {reason}, dist={dist:.2f}m -> GO_TO_GOAL')
                 self._go_to_goal_step()
             else:
                 self._wall_follow_step()
@@ -329,22 +323,36 @@ class Bug0(Node):
     def _wall_follow_step(self):
         """Wall following con la pared a la IZQUIERDA del robot.
 
-        - Si hay algo en frente cercano: gira a la derecha agresivo.
-        - Si no: P sobre (left_min - wall_target).
-          left_min > target  ->  error>0  ->  w>0  (gira a la izquierda, se acerca a la pared)
-          left_min < target  ->  error<0  ->  w<0  (gira a la derecha, se aleja de la pared)
+        - Si hay pared al frente (<obs_dist): gira a la derecha en sitio
+          para poner la pared en la IZQUIERDA.
+        - Si no hay pared cercana por la izquierda (left > 3*wall_target):
+          avanza recto (no aplicar PID, evita "circles in open space" cuando
+          se entra a FOLLOW_WALL antes de poder ver la pared por el costado).
+        - Si hay pared a la izquierda: P sobre (left_min - wall_target),
+          saturando el error a |+- wall_target| para evitar w al maximo.
         """
         front = self.front_min()
-        if front < self.obs_dist * 0.6:
-            # Pared al frente: gira a la derecha en sitio
+        left = self.left_min()
+
+        # Pared al frente (entrando a FOLLOW_WALL o callejon): gira derecha
+        if front < self.obs_dist:
             msg = Twist()
             msg.linear.x = 0.0
             msg.angular.z = -self.wmax * 0.7
             self.cmd_pub.publish(msg)
             return
 
-        left = self.left_min()
-        error = left - self.wall_target
+        # No hay pared visible por la izquierda: avanza recto buscando salida
+        if left > self.wall_target * 3.0:
+            msg = Twist()
+            msg.linear.x = float(self.wall_v * 1.5)
+            msg.angular.z = 0.0
+            self.cmd_pub.publish(msg)
+            return
+
+        # Sigue la pared con un P saturado (evita w explosivo si left es grande)
+        error = max(-self.wall_target, min(self.wall_target,
+                                           left - self.wall_target))
         w = self.wall_k * error
         w = max(-self.wmax, min(self.wmax, w))
 

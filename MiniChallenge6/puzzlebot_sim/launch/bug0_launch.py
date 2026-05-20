@@ -60,6 +60,16 @@ def generate_launch_description():
         use_rviz_arg,
         use_sim_time_arg,
 
+        # /joint_states -> /VelocityEncL,R (Float32) para que localisation
+        # consuma encoders en el formato del Puzzlebot real.
+        Node(
+            package='puzzlebot_sim',
+            executable='joint_to_encoders',
+            name='joint_to_encoders',
+            parameters=[{'use_sim_time': use_sim_time}],
+            output='screen',
+        ),
+
         # Dead reckoning + covarianza
         Node(
             package='puzzlebot_sim',

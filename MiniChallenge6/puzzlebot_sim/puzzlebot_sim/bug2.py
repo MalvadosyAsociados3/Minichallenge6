@@ -294,7 +294,7 @@ class Bug2(Node):
                 self._go_to_goal_step()
 
         elif self.state == self.STATE_FOLLOW_WALL:
-            # Condiciones para dejar la pared (LEAVE):
+            # Condiciones canonicas Bug 2 para dejar la pared (LEAVE):
             # 1. Estamos sobre la linea M (dentro de m_line_tol)
             # 2. Nos hemos alejado del hit point al menos hit_min_dist (anti-bucle)
             # 3. Estamos mas cerca del goal que el hit point por margen progress_thr
@@ -303,10 +303,25 @@ class Bug2(Node):
             closer_to_goal = (self.hit_dist_to_goal is not None and
                               dist_goal < self.hit_dist_to_goal - self.progress_thr)
 
+            # Salvavidas: si perdimos la pared (espacio abierto delante y a la
+            # izquierda) y ya nos alejamos del hit point, regresar a GO_TO_GOAL
+            # aunque no estemos exactamente sobre la M-line. Evita que el robot
+            # se vaya fuera del mapa por una apertura tras rodear el obstaculo.
+            left = self.left_min()
+            front_clear = self.front_min() > self.obs_dist
+            wall_lost = left > self.wall_target * 3.0 and front_clear
+
             if on_m_line and away_from_hit and closer_to_goal:
                 self.state = self.STATE_GO_TO_GOAL
                 self.get_logger().info(
-                    f'Bug 2: LEAVE en ({self.x:.2f},{self.y:.2f}), '
+                    f'Bug 2: LEAVE (M-line) en ({self.x:.2f},{self.y:.2f}), '
+                    f'd_goal={dist_goal:.2f}m -> GO_TO_GOAL'
+                )
+                self._go_to_goal_step()
+            elif wall_lost and away_from_hit:
+                self.state = self.STATE_GO_TO_GOAL
+                self.get_logger().info(
+                    f'Bug 2: pared perdida en ({self.x:.2f},{self.y:.2f}), '
                     f'd_goal={dist_goal:.2f}m -> GO_TO_GOAL'
                 )
                 self._go_to_goal_step()
@@ -340,20 +355,29 @@ class Bug2(Node):
     def _wall_follow_step(self):
         """Wall following con pared a la IZQUIERDA del robot.
 
-        Misma logica que en Bug 0 (vease bug0.py): si hay algo en frente
-        cercano gira a la derecha en sitio; si no, P sobre el error de
-        distancia a la pared izquierda.
+        Misma logica que en Bug 0 (vease bug0.py): evita 'circles in open
+        space' cuando entramos a FOLLOW_WALL antes de poder ver la pared
+        por la izquierda.
         """
         front = self.front_min()
-        if front < self.obs_dist * 0.6:
+        left = self.left_min()
+
+        if front < self.obs_dist:
             msg = Twist()
             msg.linear.x = 0.0
             msg.angular.z = -self.wmax * 0.7
             self.cmd_pub.publish(msg)
             return
 
-        left = self.left_min()
-        error = left - self.wall_target
+        if left > self.wall_target * 3.0:
+            msg = Twist()
+            msg.linear.x = float(self.wall_v * 1.5)
+            msg.angular.z = 0.0
+            self.cmd_pub.publish(msg)
+            return
+
+        error = max(-self.wall_target, min(self.wall_target,
+                                           left - self.wall_target))
         w = self.wall_k * error
         w = max(-self.wmax, min(self.wmax, w))
 
