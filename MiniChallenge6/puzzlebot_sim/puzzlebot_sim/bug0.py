@@ -78,7 +78,8 @@ class Bug0(Node):
         self.declare_parameter('align_threshold_deg', 25.0)
         self.declare_parameter('wall_k', 2.0)
         self.declare_parameter('wall_linear', 0.12)
-        self.declare_parameter('wall_progress_threshold', 0.10)
+        self.declare_parameter('wall_progress_threshold', 0.30)
+        self.declare_parameter('wall_follow_min_ticks', 40)
 
         rate = float(self.get_parameter('control_rate').value)
         self.goal_tol = float(self.get_parameter('goal_tolerance').value)
@@ -97,6 +98,7 @@ class Bug0(Node):
         self.wall_k = float(self.get_parameter('wall_k').value)
         self.wall_v = float(self.get_parameter('wall_linear').value)
         self.wall_progress = float(self.get_parameter('wall_progress_threshold').value)
+        self.wall_min_ticks = int(self.get_parameter('wall_follow_min_ticks').value)
 
         # --- Estado del robot ---
         self.x = 0.0
@@ -119,6 +121,7 @@ class Bug0(Node):
         self.last_state = None
         self.goal_reached_published = False
         self.wall_follow_start_dist_to_goal = None
+        self.wall_follow_ticks = 0
 
         # --- QoS ---
         reliable_qos = QoSProfile(
@@ -275,6 +278,7 @@ class Bug0(Node):
             # al goal; si no, primero girar sin saltar a FOLLOW_WALL.
             if abs(ang) < self.align_thr and front < self.obs_dist:
                 self.wall_follow_start_dist_to_goal = dist
+                self.wall_follow_ticks = 0
                 self._set_state(self.STATE_FOLLOW_WALL)
                 self.get_logger().info(
                     f'Bug 0: obstaculo a {front:.2f}m -> FOLLOW_WALL, '
@@ -285,13 +289,14 @@ class Bug0(Node):
                 self._go_to_goal_step()
 
         elif self.state == self.STATE_FOLLOW_WALL:
-            # Antes de volver a GO_TO_GOAL exigimos que nos hayamos acercado al
-            # goal una cantidad minima desde el hit point (anti-oscilacion).
+            self.wall_follow_ticks += 1
+            # Antes de volver a GO_TO_GOAL: cooldown mínimo + progreso real
             progressed = (
                 self.wall_follow_start_dist_to_goal is not None
                 and dist < self.wall_follow_start_dist_to_goal - self.wall_progress
             )
-            if progressed and self.path_to_goal_clear():
+            cooled = self.wall_follow_ticks >= self.wall_min_ticks
+            if progressed and cooled and self.path_to_goal_clear():
                 self._set_state(self.STATE_GO_TO_GOAL)
                 self.get_logger().info(
                     f'Bug 0: camino al goal libre, dist={dist:.2f}m -> GO_TO_GOAL')
