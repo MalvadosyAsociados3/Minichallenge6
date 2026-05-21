@@ -67,7 +67,9 @@ class Bug2(Node):
 
         # --- Parametros ---
         self.declare_parameter('control_rate', 20.0)
-        self.declare_parameter('goal_tolerance', 0.15)
+        self.declare_parameter('tol_goal_base', 0.10)
+        self.declare_parameter('k_sigma', 1.0)
+        self.declare_parameter('tol_goal_max', 0.40)
         self.declare_parameter('obstacle_distance', 0.5)
         self.declare_parameter('forward_cone_deg', 30.0)
         self.declare_parameter('wall_target_distance', 0.35)
@@ -86,7 +88,9 @@ class Bug2(Node):
         self.declare_parameter('wall_follow_min_ticks', 40)
 
         rate = float(self.get_parameter('control_rate').value)
-        self.goal_tol = float(self.get_parameter('goal_tolerance').value)
+        self.tol_base = float(self.get_parameter('tol_goal_base').value)
+        self.k_sigma = float(self.get_parameter('k_sigma').value)
+        self.tol_max = float(self.get_parameter('tol_goal_max').value)
         self.obs_dist = float(self.get_parameter('obstacle_distance').value)
         self.front_cone = math.radians(float(self.get_parameter('forward_cone_deg').value))
         self.wall_target = float(self.get_parameter('wall_target_distance').value)
@@ -108,6 +112,7 @@ class Bug2(Node):
         self.x = 0.0
         self.y = 0.0
         self.theta = 0.0
+        self.sigma_xy = 0.0
         self.have_odom = False
 
         # Scan
@@ -176,6 +181,8 @@ class Bug2(Node):
         self.x = msg.pose.pose.position.x
         self.y = msg.pose.pose.position.y
         self.theta = quat_to_yaw(msg.pose.pose.orientation)
+        cov = msg.pose.covariance
+        self.sigma_xy = math.sqrt(cov[0] + cov[7])
         self.have_odom = True
 
     def scan_cb(self, msg: LaserScan):
@@ -275,15 +282,20 @@ class Bug2(Node):
 
         dist_goal = self.distance_to_goal()
 
-        # --- Llegada al goal ---
-        if dist_goal < self.goal_tol:
+        # --- Llegada al goal (tolerancia adaptativa por covarianza) ---
+        tol_dyn = min(self.tol_base + self.k_sigma * self.sigma_xy,
+                      self.tol_max)
+        if dist_goal < tol_dyn:
             if not self.goal_reached_published:
                 self.cmd_pub.publish(Twist())
                 self.reached_pub.publish(Empty())
                 self.goal_reached_published = True
                 self.state = self.STATE_GOAL_REACHED
                 self.get_logger().info(
-                    f'Bug 2: goal alcanzado en ({self.x:.2f}, {self.y:.2f})')
+                    f'Bug 2: goal alcanzado en ({self.x:.2f}, {self.y:.2f}), '
+                    f'dist={dist_goal:.2f}m, tol_dyn={tol_dyn:.3f}m, '
+                    f'sigma_xy={self.sigma_xy:.4f}'
+                )
             return
 
         # --- Maquina de estados ---
